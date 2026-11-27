@@ -37,16 +37,17 @@ pipeline {
             }
         }
 
-                stage('Build') {
+        
+        stage('Build') {
             parallel {
                 stage('Build with Node 18') {
                     steps {
                         echo 'Building with Node 18...'
                         bat '''
                             set "PATH=%DOCKER_PATH%;%PATH%"
-                            docker build --build-arg NODE_VERSION=18 -t mior-backend:node18 ./backend
+                            docker build --progress=plain --build-arg NODE_VERSION=18 -t mior-backend:node18 ./backend > artifacts\\backend-node18.log 2>&1
                             if errorlevel 1 exit /b 1
-                            docker build --build-arg NODE_VERSION=18 -t mior-frontend:node18 ./frontend
+                            docker build --progress=plain --build-arg NODE_VERSION=18 -t mior-frontend:node18 ./frontend > artifacts\\frontend-node18.log 2>&1
                             if errorlevel 1 exit /b 1
                         '''
                     }
@@ -57,16 +58,16 @@ pipeline {
                         echo 'Building with Node 20...'
                         bat '''
                             set "PATH=%DOCKER_PATH%;%PATH%"
-                            docker build --build-arg NODE_VERSION=20 -t mior-backend:node20 ./backend
+                            docker build --progress=plain --build-arg NODE_VERSION=20 -t mior-backend:node20 ./backend > artifacts\\backend-node20.log 2>&1
                             if errorlevel 1 exit /b 1
-                            docker build --build-arg NODE_VERSION=20 -t mior-frontend:node20 ./frontend
+                            docker build --progress=plain --build-arg NODE_VERSION=20 -t mior-frontend:node20 ./frontend > artifacts\\frontend-node20.log 2>&1
                             if errorlevel 1 exit /b 1
                         '''
                     }
                 }
             }
         }
-
+        
         stage('Run (Docker)') {
             steps {
                 echo 'Starting application with Docker Compose...'
