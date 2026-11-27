@@ -37,28 +37,39 @@ pipeline {
             }
         }
 
-        stage('Build') {
-    steps {
-        echo 'Building application with Node 20...'
+                stage('Build') {
+            parallel {
+                stage('Build with Node 18') {
+                    steps {
+                        echo 'Building with Node 18...'
+                        bat '''
+                            set "PATH=%DOCKER_PATH%;%PATH%"
+                            docker build --build-arg NODE_VERSION=18 -t mior-backend:node18 ./backend
+                            if errorlevel 1 exit /b 1
+                            docker build --build-arg NODE_VERSION=18 -t mior-frontend:node18 ./frontend
+                            if errorlevel 1 exit /b 1
+                        '''
+                    }
+                }
 
-        bat '''
-            set "PATH=%DOCKER_PATH%;%PATH%"
-
-            docker build --build-arg NODE_VERSION=20 -t mior-backend:node20 ./backend
-
-            if errorlevel 1 exit /b 1
-
-            docker build --build-arg NODE_VERSION=20 -t mior-frontend:node20 ./frontend
-
-            if errorlevel 1 exit /b 1
-        '''
-    }
-}
+                stage('Build with Node 20') {
+                    steps {
+                        echo 'Building with Node 20...'
+                        bat '''
+                            set "PATH=%DOCKER_PATH%;%PATH%"
+                            docker build --build-arg NODE_VERSION=20 -t mior-backend:node20 ./backend
+                            if errorlevel 1 exit /b 1
+                            docker build --build-arg NODE_VERSION=20 -t mior-frontend:node20 ./frontend
+                            if errorlevel 1 exit /b 1
+                        '''
+                    }
+                }
+            }
+        }
 
         stage('Run (Docker)') {
             steps {
                 echo 'Starting application with Docker Compose...'
-
                 bat '''
                     set "PATH=%DOCKER_PATH%;%PATH%"
                     docker compose -p mior-ci up -d --build > artifacts\\docker-run.log 2>&1
@@ -67,7 +78,6 @@ pipeline {
                 '''
             }
         }
-
         
         stage('Smoke Test') {
             steps {
