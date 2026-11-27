@@ -38,33 +38,22 @@ pipeline {
         }
 
         stage('Build') {
-            parallel {
+    steps {
+        echo 'Building application with Node 20...'
 
-                stage('Build with Node 18') {
-                    steps {
-                        bat '''
-                            set "PATH=%DOCKER_PATH%;%PATH%"
-                            docker build --build-arg NODE_VERSION=18 -t mior-backend:node18 ./backend > artifacts\\backend-node18.log 2>&1
-                            if errorlevel 1 exit /b 1
-                            docker build --build-arg NODE_VERSION=18 -t mior-frontend:node18 ./frontend > artifacts\\frontend-node18.log 2>&1
-                            if errorlevel 1 exit /b 1
-                        '''
-                    }
-                }
+        bat '''
+            set "PATH=%DOCKER_PATH%;%PATH%"
 
-                stage('Build with Node 20') {
-                    steps {
-                        bat '''
-                            set "PATH=%DOCKER_PATH%;%PATH%"
-                            docker build --build-arg NODE_VERSION=20 -t mior-backend:node20 ./backend > artifacts\\backend-node20.log 2>&1
-                            if errorlevel 1 exit /b 1
-                            docker build --build-arg NODE_VERSION=20 -t mior-frontend:node20 ./frontend > artifacts\\frontend-node20.log 2>&1
-                            if errorlevel 1 exit /b 1
-                        '''
-                    }
-                }
-            }
-        }
+            docker build --build-arg NODE_VERSION=20 -t mior-backend:node20 ./backend
+
+            if errorlevel 1 exit /b 1
+
+            docker build --build-arg NODE_VERSION=20 -t mior-frontend:node20 ./frontend
+
+            if errorlevel 1 exit /b 1
+        '''
+    }
+}
 
         stage('Run (Docker)') {
             steps {
