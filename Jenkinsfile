@@ -92,7 +92,7 @@ pipeline {
                         $log += "Testing Backend..."
 
                         try {
-                            Invoke-WebRequest http://localhost:3999/health -UseBasicParsing -TimeoutSec 30 | Out-Null
+                            Invoke-WebRequest http://localhost:3001/health -UseBasicParsing -TimeoutSec 30 | Out-Null
                             $log += "BACKEND: PASSED"
                         } catch {
                             $log += "BACKEND: FAILED"
