@@ -26,11 +26,10 @@ pipeline {
                 echo 'Checking required tools...'
 
                 bat '''
-                    set "PATH=%DOCKER_PATH%;%PATH%"
-                    docker version
-                    docker compose version
-                    where bash
-                '''
+    set "PATH=%DOCKER_PATH%;%PATH%"
+    docker version
+    docker compose version
+'''
 
                 bat '''
                     if not exist artifacts mkdir artifacts
@@ -80,18 +79,52 @@ pipeline {
             }
         }
 
+        
         stage('Smoke Test') {
             steps {
                 echo 'Testing Backend and Frontend...'
 
                 catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {
-                    bat '''
-                        bash scripts/smoke-test.sh > artifacts\\smoke-test-result.txt 2>&1
-                        type artifacts\\smoke-test-result.txt
+                    powershell '''
+                        $failed = 0
+                        $log = @()
+
+                        $log += "Testing Backend..."
+
+                        try {
+                            Invoke-WebRequest http://localhost:3001/health -UseBasicParsing -TimeoutSec 30 | Out-Null
+                            $log += "BACKEND: PASSED"
+                        } catch {
+                            $log += "BACKEND: FAILED"
+                            $failed = 1
+                        }
+
+                        $log += "Testing Frontend..."
+
+                        try {
+                            Invoke-WebRequest http://localhost:8081/ -UseBasicParsing -TimeoutSec 30 | Out-Null
+                            $log += "FRONTEND: PASSED"
+                        } catch {
+                            $log += "FRONTEND: FAILED"
+                            $failed = 1
+                        }
+
+                        if ($failed -eq 0) {
+                            $log += "RESULT: PASSED"
+                        } else {
+                            $log += "RESULT: FAILED"
+                        }
+
+                        $log | Tee-Object -FilePath "artifacts\\smoke-test-result.txt"
+
+                        if ($failed -ne 0) {
+                            exit 1
+                        }
                     '''
                 }
             }
         }
+
 
         stage('Archive Artifacts') {
             steps {
