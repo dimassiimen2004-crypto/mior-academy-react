@@ -1,0 +1,190 @@
+// Pipeline 3 - Build versionné : déclenché par un tag vX.Y.Z (ex. v1.0.0)
+
+// Build des images backend + frontend pour une version de Node
+def buildRuntime(String node) {
+    bat """
+        set "PATH=%DOCKER_PATH%;%PATH%"
+        docker build --progress=plain --build-arg NODE_VERSION=${node} -t mior-backend:${env.VERSION}-node${node} ./backend > artifacts\\backend-node${node}.log 2>&1
+        if errorlevel 1 exit /b 1
+        docker build --progress=plain --build-arg NODE_VERSION=${node} -t mior-frontend:${env.VERSION}-node${node} ./frontend > artifacts\\frontend-node${node}.log 2>&1
+        if errorlevel 1 exit /b 1
+    """
+}
+
+pipeline {
+    agent any
+
+    options {
+        timestamps()
+        disableConcurrentBuilds()
+        buildDiscarder(logRotator(numToKeepStr: '10'))
+    }
+
+    environment {
+        DOCKER_PATH = 'C:\\Program Files\\Docker\\Docker\\resources\\bin'
+        COMPOSE_PROJECT = 'mior-release'
+        // Ports différents du pipeline 2 (et de Jenkins qui utilise 8081)
+        BACKEND_PORT = '3002'
+        FRONTEND_PORT = '8082'
+    }
+
+    stages {
+
+        stage('Checkout') {
+            steps {
+                echo "Checkout du tag ${env.TAG_NAME}..."
+                checkout scm
+                bat 'git log -1 --oneline'
+            }
+        }
+
+        stage('Setup') {
+            steps {
+                script {
+                    def tag = env.TAG_NAME ?: ''
+                    if (!(tag ==~ /^v\d+\.\d+\.\d+$/)) {
+                        error "Tag invalide : '${tag}'. Format attendu : vX.Y.Z (ex. v1.0.0)"
+                    }
+                    env.VERSION = tag.substring(1)
+                    env.GIT_SHORT = bat(script: '@git rev-parse --short HEAD', returnStdout: true).trim()
+                }
+                echo "Version ${env.VERSION} - commit ${env.GIT_SHORT}"
+                bat '''
+                    set "PATH=%DOCKER_PATH%;%PATH%"
+                    docker version
+                    docker compose version
+                    if exist artifacts rmdir /s /q artifacts
+                    mkdir artifacts
+                '''
+            }
+        }
+
+        stage('Build') {
+            parallel {
+                stage('Build with Node 18') { steps { script { buildRuntime('18') } } }
+                stage('Build with Node 20') { steps { script { buildRuntime('20') } } }
+                stage('Build with Node 22') { steps { script { buildRuntime('22') } } }
+            }
+        }
+
+        stage('Package Release') {
+            steps {
+                echo "Images de release ${env.VERSION} (base Node 20)..."
+                bat '''
+                    set "PATH=%DOCKER_PATH%;%PATH%"
+                    docker tag mior-backend:%VERSION%-node20 mior-backend:%VERSION%
+                    if errorlevel 1 exit /b 1
+                    docker tag mior-frontend:%VERSION%-node20 mior-frontend:%VERSION%
+                    if errorlevel 1 exit /b 1
+                    docker create --name mior-dist-%BUILD_NUMBER% mior-frontend:%VERSION%
+                    docker cp mior-dist-%BUILD_NUMBER%:/usr/share/nginx/html artifacts\\frontend-dist-%VERSION%
+                    docker rm mior-dist-%BUILD_NUMBER%
+                    docker save -o artifacts\\mior-images-%VERSION%.tar mior-backend:%VERSION% mior-frontend:%VERSION%
+                    if errorlevel 1 exit /b 1
+                '''
+            }
+        }
+
+        stage('Run (Docker)') {
+            steps {
+                echo "Demarrage de la version ${env.VERSION} (backend :${env.BACKEND_PORT}, frontend :${env.FRONTEND_PORT})..."
+                bat '''
+                    set "PATH=%DOCKER_PATH%;%PATH%"
+                    set "APP_VERSION=%VERSION%"
+                    docker compose -p %COMPOSE_PROJECT% up -d --build > artifacts\\docker-run.log 2>&1
+                    if errorlevel 1 exit /b 1
+                    docker compose -p %COMPOSE_PROJECT% ps
+                '''
+            }
+        }
+
+        stage('Smoke Test') {
+            steps {
+                catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {
+                    powershell '''
+                        $v = $env:VERSION
+                        $b = "http://localhost:" + $env:BACKEND_PORT
+                        $f = "http://localhost:" + $env:FRONTEND_PORT
+                        $log = @("Smoke test - version attendue : $v", "")
+                        $failed = 0
+
+                        # 1) Backend + base (attente max 60 s)
+                        $ok = $false
+                        for ($i = 1; $i -le 12; $i++) {
+                            try {
+                                $r = Invoke-RestMethod "$b/health" -TimeoutSec 5
+                                if ($r.database -eq "UP") { $ok = $true; break }
+                            } catch {}
+                            Start-Sleep -Seconds 5
+                        }
+                        if ($ok) { $log += "BACKEND /health (API + DB) : PASSED" } else { $log += "BACKEND /health (API + DB) : FAILED"; $failed = 1 }
+
+                        # 2) La version deployee doit etre celle du tag
+                        try {
+                            $r = Invoke-RestMethod "$b/version" -TimeoutSec 10
+                            if ($r.version -eq $v) { $log += "VERSION ($($r.version)) : PASSED" }
+                            else { $log += "VERSION (recu $($r.version), attendu $v) : FAILED"; $failed = 1 }
+                        } catch { $log += "VERSION : FAILED"; $failed = 1 }
+
+                        # 3) Frontend (Nginx)
+                        try {
+                            Invoke-WebRequest "$f/" -UseBasicParsing -TimeoutSec 10 | Out-Null
+                            $log += "FRONTEND : PASSED"
+                        } catch { $log += "FRONTEND : FAILED"; $failed = 1 }
+
+                        # 4) API via le proxy Nginx
+                        try {
+                            Invoke-RestMethod "$f/api/formations" -TimeoutSec 10 | Out-Null
+                            $log += "API via Nginx (/api/formations) : PASSED"
+                        } catch { $log += "API via Nginx (/api/formations) : FAILED"; $failed = 1 }
+
+                        $log += ""
+                        if ($failed -eq 0) { $log += "RESULT: PASSED" } else { $log += "RESULT: FAILED" }
+                        $log | Tee-Object -FilePath "artifacts\\smoke-test-result.txt"
+                        exit $failed
+                    '''
+                }
+            }
+        }
+
+        stage('Archive Artifacts') {
+            steps {
+                echo 'Archivage des artefacts de la release...'
+                bat '''
+                    set "PATH=%DOCKER_PATH%;%PATH%"
+                    docker compose -p %COMPOSE_PROJECT% logs --no-color > artifacts\\docker-containers.log 2>&1
+                    (
+                        echo Pipeline 3 - Build versionne
+                        echo Tag      : %TAG_NAME%
+                        echo Version  : %VERSION%
+                        echo Commit   : %GIT_SHORT%
+                        echo Build    : %BUILD_NUMBER%
+                        echo Runtimes : Node 18, Node 20, Node 22
+                        echo Images   : mior-backend:%VERSION%  mior-frontend:%VERSION%
+                        echo.
+                    ) > artifacts\\pipeline-report.txt
+                    type artifacts\\smoke-test-result.txt >> artifacts\\pipeline-report.txt
+                '''
+                archiveArtifacts artifacts: 'artifacts/**', fingerprint: true
+            }
+        }
+    }
+
+    post {
+        failure {
+            // Garde les logs même si un stage a échoué avant l'archivage
+            archiveArtifacts artifacts: 'artifacts/**', allowEmptyArchive: true
+            echo 'PIPELINE RESULT: FAILED'
+        }
+        success {
+            echo "PIPELINE RESULT: PASSED - release ${env.VERSION}"
+        }
+        cleanup {
+            echo 'Cleanup : arret des conteneurs et suppression de la base de test...'
+            bat '''
+                set "PATH=%DOCKER_PATH%;%PATH%"
+                docker compose -p %COMPOSE_PROJECT% down -v
+            '''
+        }
+    }
+}
