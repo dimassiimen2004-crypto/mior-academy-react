@@ -160,7 +160,7 @@ pipeline {
                         script {
                             if (env.NEED_BUILD == 'true') {
                                 dockerBat("""
-                                    docker build --progress=plain --build-arg NODE_VERSION=%NODE_VERSION% -t mior-backend:%RELEASE_VERSION% release-src/backend > artifacts\\build-backend.log 2>&1
+                                    docker build --progress=plain --build-arg NODE_VERSION=%NODE_VERSION% -t mior-backend:${params.RELEASE_VERSION} release-src/backend > artifacts\\build-backend.log 2>&1
                                     if errorlevel 1 exit /b 1
                                 """)
                             } else {
@@ -174,7 +174,7 @@ pipeline {
                         script {
                             if (env.NEED_BUILD == 'true') {
                                 dockerBat("""
-                                    docker build --progress=plain --build-arg NODE_VERSION=%NODE_VERSION% -t mior-frontend:%RELEASE_VERSION% release-src/frontend > artifacts\\build-frontend.log 2>&1
+                                    docker build --progress=plain --build-arg NODE_VERSION=%NODE_VERSION% -t mior-frontend:${params.RELEASE_VERSION} release-src/frontend > artifacts\\build-frontend.log 2>&1
                                     if errorlevel 1 exit /b 1
                                 """)
                             } else {
