@@ -85,7 +85,7 @@ pipeline {
         COMPOSE_PROJECT    = 'mior-prod'      // different de mior-ci (pipeline 2) et mior-release (pipeline 3)
         PROD_PORT          = '8095'           // libre sur ce PC (8085 deja pris par monapp, 8083 Jenkins, 8090 pipeline 3)
         NODE_VERSION       = '20'             // meme base que les images de release du pipeline 3
-        GITHUB_CREDENTIALS = 'github-token'   // credential Jenkins pour cloner le depot prive
+        GITHUB_CREDENTIALS = 'github_token'   // credential Jenkins pour cloner le depot prive
     }
 
     stages {
