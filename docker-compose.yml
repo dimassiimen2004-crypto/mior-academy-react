@@ -1,40 +1,61 @@
 services:
   mysql:
     build: ./database
+    restart: unless-stopped
     environment:
-      MYSQL_ROOT_PASSWORD: rootpass
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-mior_root_2026}
+      MYSQL_DATABASE: mior_academy
+    volumes:
+      - mysql_data:/var/lib/mysql
     healthcheck:
-      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p$$MYSQL_ROOT_PASSWORD --silent"]
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p\"$${MYSQL_ROOT_PASSWORD}\" --silent"]
       interval: 5s
       timeout: 3s
       retries: 30
+    networks:
+      - mior-network
 
   backend:
     build:
       context: ./backend
       args:
         NODE_VERSION: ${NODE_VERSION:-20}
+    restart: unless-stopped
     environment:
       PORT: 3000
+      APP_VERSION: ${APP_VERSION:-1.0.0}
       DB_HOST: mysql
       DB_PORT: 3306
       DB_USER: root
-      DB_PASSWORD: rootpass
+      DB_PASSWORD: ${MYSQL_ROOT_PASSWORD:-mior_root_2026}
       DB_NAME: mior_academy
-      JWT_SECRET: secret-ci-pipeline-change-me
-      CLIENT_URL: http://localhost:${FRONTEND_PORT:-8090}
+      JWT_SECRET: ${JWT_SECRET:-mior_dev_secret_change_later}
+      JWT_EXPIRES_IN: 8h
+      CLIENT_URL: http://localhost:${FRONTEND_PORT:-8081}
     ports:
-      - "${BACKEND_PORT:-3000}:3000"
+      - "${BACKEND_PORT:-3001}:3000"
     depends_on:
       mysql:
         condition: service_healthy
+    networks:
+      - mior-network
 
   frontend:
     build:
       context: ./frontend
       args:
         NODE_VERSION: ${NODE_VERSION:-20}
+    restart: unless-stopped
     ports:
-      - "${FRONTEND_PORT:-8090}:80"
+      - "${FRONTEND_PORT:-8081}:80"
     depends_on:
       - backend
+    networks:
+      - mior-network
+
+networks:
+  mior-network:
+    driver: bridge
+
+volumes:
+  mysql_data:
