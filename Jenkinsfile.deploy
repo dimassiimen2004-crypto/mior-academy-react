@@ -1,0 +1,316 @@
+// =====================================================================
+//  Pipeline 4 - Deploy : met une version deja publiee (tag vX.Y.Z) en production
+//
+//  Declenchement : "Build with Parameters" avec RELEASE_VERSION (ex. 1.0.0),
+//  ou automatiquement par le pipeline 3 s'il tourne sur le meme Jenkins.
+//
+//  Stages : Checkout -> Setup -> Build (images) -> Approval -> Run (Docker) / Deploy
+//           -> Smoke Test -> Rollback (si echec) -> Seed (option) -> Archive Artifacts
+//           + Cleanup (post)
+// =====================================================================
+
+// ---------- Fonctions utilitaires ------------------------------------
+
+// Execute une commande docker en ajoutant Docker au PATH (Jenkins Windows, comme les autres pipelines)
+def dockerBat(String cmd) {
+    bat """
+        set "PATH=%DOCKER_PATH%;%PATH%"
+        ${cmd}
+    """
+}
+
+// Vrai si l'image existe deja dans le Docker local (construite par le pipeline 3 ou un deploiement precedent)
+def imageExists(String image) {
+    return bat(returnStatus: true, script: """
+        @set "PATH=%DOCKER_PATH%;%PATH%"
+        @docker image inspect ${image} >nul 2>&1
+    """) == 0
+}
+
+// Ouvre un bloc ou docker compose a toutes ses variables : version, hote de la base, secrets
+def withProdEnv(String version, String dbHost, Closure body) {
+    withCredentials([
+        string(credentialsId: 'mior-db-password', variable: 'MYSQL_ROOT_PASSWORD'),
+        string(credentialsId: 'mior-jwt-secret',  variable: 'JWT_SECRET')
+    ]) {
+        withEnv(["VERSION=${version}", "DB_HOST=${dbHost}"]) {
+            body()
+        }
+    }
+}
+
+// Remplace les conteneurs backend/frontend par ceux de la version demandee (la base et son volume restent)
+def composeUp(String version, String dbHost) {
+    withProdEnv(version, dbHost) {
+        dockerBat("""
+            echo ===== docker compose up : version ${version} >> artifacts\\deploy.log
+            docker compose -p %COMPOSE_PROJECT% -f deploy/docker-compose.prod.yml up -d --remove-orphans >> artifacts\\deploy.log 2>&1
+            if errorlevel 1 exit /b 1
+            docker compose -p %COMPOSE_PROJECT% -f deploy/docker-compose.prod.yml ps
+        """)
+    }
+}
+
+// Smoke test de production ; echoue (exit 1) si un controle est FAILED
+def smoke(String version, String report) {
+    bat "powershell -NoProfile -ExecutionPolicy Bypass -File scripts\\smoke-deploy.ps1 -Version ${version} -Port %PROD_PORT% -Report ${report}"
+}
+
+// Fichier qui memorise la derniere version qui a passe le smoke test (sert au rollback)
+def stateFile() {
+    return "${env.JENKINS_HOME}\\mior-deploy\\current_version.txt"
+}
+
+// ---------- Pipeline -------------------------------------------------
+
+pipeline {
+    agent any
+
+    parameters {
+        string(name: 'RELEASE_VERSION', defaultValue: '1.0.1', description: 'Version a deployer, sans le v (ex. 1.0.1). Le tag vX.Y.Z doit exister.')
+        booleanParam(name: 'REQUIRE_APPROVAL', defaultValue: true, description: 'Demander une validation humaine avant la mise en production')
+        booleanParam(name: 'SIMULATE_FAILURE', defaultValue: false, description: 'DEMO : deploie avec une mauvaise configuration de base pour montrer le rollback automatique')
+        booleanParam(name: 'SEED_DEMO_DATA', defaultValue: false, description: 'Inserer les comptes de demo (admin@, formateur@, participant@mioracademy.tn / demo1234) si la base est vide')
+    }
+
+    options {
+        timestamps()
+        disableConcurrentBuilds()      // jamais deux deploiements en meme temps sur la meme production
+        buildDiscarder(logRotator(numToKeepStr: '20'))
+    }
+
+    environment {
+        // A adapter si Docker Desktop est installe ailleurs sur la machine Jenkins
+        DOCKER_PATH        = 'C:\\Users\\HPA\\AppData\\Local\\Programs\\DockerDesktop\\resources\\bin'
+        COMPOSE_PROJECT    = 'mior-prod'      // different de mior-ci (pipeline 2) et mior-release (pipeline 3)
+        PROD_PORT          = '8095'           // libre sur ce PC (8085 deja pris par monapp, 8083 Jenkins, 8090 pipeline 3)
+        NODE_VERSION       = '20'             // meme base que les images de release du pipeline 3
+        GITHUB_CREDENTIALS = 'github-token'   // credential Jenkins pour cloner le depot prive
+    }
+
+    stages {
+
+        stage('Checkout') {
+            steps {
+                echo 'Recuperation des fichiers de deploiement (compose de production + scripts)...'
+                script {
+                    def scmVars = checkout scm
+                    env.REPO_URL = scmVars.GIT_URL   // sert plus loin a recuperer le tag de la release
+                }
+                bat 'git log -1 --oneline'
+            }
+        }
+
+        stage('Setup') {
+            steps {
+                script {
+                    // 1) La version doit respecter le versionnage semantique X.Y.Z
+                    if (!(params.RELEASE_VERSION ==~ /^\d+\.\d+\.\d+$/)) {
+                        error "Version invalide : '${params.RELEASE_VERSION}'. Format attendu : X.Y.Z (ex. 1.0.1)"
+                    }
+
+                    // 2) Version actuellement en production = cible du rollback en cas d'echec
+                    env.PREVIOUS_VERSION = fileExists(stateFile()) ? readFile(stateFile()).trim() : ''
+                    echo "Version demandee : ${params.RELEASE_VERSION} | En production actuellement : ${env.PREVIOUS_VERSION ?: 'aucune (premier deploiement)'}"
+
+                    // Valeurs par defaut pour le rapport
+                    env.DEPLOY_STARTED  = 'false'
+                    env.DEPLOY_RESULT   = 'NON EXECUTE'
+                    env.SMOKE_RESULT    = 'NON EXECUTE'
+                    env.ROLLBACK_RESULT = 'NON NECESSAIRE'
+                }
+
+                bat '''
+                    set "PATH=%DOCKER_PATH%;%PATH%"
+                    docker version
+                    docker compose version
+                    if exist artifacts rmdir /s /q artifacts
+                    mkdir artifacts
+                '''
+
+                script {
+                    // 3) Les images de cette version existent-elles deja ? (pipeline 3 sur ce Jenkins)
+                    def v = params.RELEASE_VERSION
+                    env.NEED_BUILD = (imageExists("mior-backend:${v}") && imageExists("mior-frontend:${v}")) ? 'false' : 'true'
+
+                    if (env.NEED_BUILD == 'true') {
+                        // Sinon on recupere le code EXACT du tag pour reconstruire les images
+                        echo "Images ${v} absentes : recuperation du tag v${v}..."
+                        dir('release-src') {
+                            checkout([$class: 'GitSCM',
+                                branches: [[name: "refs/tags/v${v}"]],
+                                userRemoteConfigs: [[url: env.REPO_URL,
+                                                     credentialsId: env.GITHUB_CREDENTIALS,
+                                                     refspec: "+refs/tags/v${v}:refs/tags/v${v}"]]])
+                            bat 'git log -1 --oneline'
+                        }
+                    } else {
+                        echo "Images mior-backend:${v} et mior-frontend:${v} deja presentes (construites par le pipeline 3) : reutilisation."
+                    }
+                }
+            }
+        }
+
+        stage('Build') {
+            // Build once, deploy many : on ne reconstruit que si les images de la release manquent.
+            // Backend et frontend sont prepares en parallele.
+            parallel {
+                stage('Backend image') {
+                    steps {
+                        script {
+                            if (env.NEED_BUILD == 'true') {
+                                dockerBat("""
+                                    docker build --progress=plain --build-arg NODE_VERSION=%NODE_VERSION% -t mior-backend:%RELEASE_VERSION% release-src/backend > artifacts\\build-backend.log 2>&1
+                                    if errorlevel 1 exit /b 1
+                                """)
+                            } else {
+                                echo "Reutilisation de mior-backend:${params.RELEASE_VERSION}"
+                            }
+                        }
+                    }
+                }
+                stage('Frontend image') {
+                    steps {
+                        script {
+                            if (env.NEED_BUILD == 'true') {
+                                dockerBat("""
+                                    docker build --progress=plain --build-arg NODE_VERSION=%NODE_VERSION% -t mior-frontend:%RELEASE_VERSION% release-src/frontend > artifacts\\build-frontend.log 2>&1
+                                    if errorlevel 1 exit /b 1
+                                """)
+                            } else {
+                                echo "Reutilisation de mior-frontend:${params.RELEASE_VERSION}"
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        stage('Approval') {
+            when { expression { params.REQUIRE_APPROVAL } }
+            steps {
+                // Une mise en production demande une validation humaine (10 min max, sinon abandon)
+                timeout(time: 10, unit: 'MINUTES') {
+                    input message: "Deployer la version ${params.RELEASE_VERSION} en production (http://localhost:${env.PROD_PORT}) ?", ok: 'Deployer'
+                }
+            }
+        }
+
+        stage('Run (Docker) - Deploy') {
+            steps {
+                script {
+                    def dbHost = params.SIMULATE_FAILURE ? 'db-introuvable' : 'mysql'
+                    if (params.SIMULATE_FAILURE) {
+                        echo 'DEMO : release deployee avec une mauvaise configuration de base de donnees'
+                    }
+                    env.DEPLOY_STARTED = 'true'
+                    // catchError : si le deploiement echoue, on continue jusqu'au rollback
+                    catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {
+                        env.DEPLOY_RESULT = 'FAILED'
+                        composeUp(params.RELEASE_VERSION, dbHost)
+                        env.DEPLOY_RESULT = 'PASSED'
+                    }
+                }
+            }
+        }
+
+        stage('Smoke Test') {
+            steps {
+                script {
+                    catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {
+                        env.SMOKE_RESULT = 'FAILED'
+                        smoke(params.RELEASE_VERSION, 'artifacts\\smoke-deploy.txt')
+                        env.SMOKE_RESULT = 'PASSED'
+                        // Seulement maintenant cette version devient la "derniere version saine"
+                        bat "if not exist \"%JENKINS_HOME%\\mior-deploy\" mkdir \"%JENKINS_HOME%\\mior-deploy\""
+                        writeFile file: stateFile(), text: params.RELEASE_VERSION
+                    }
+                }
+            }
+        }
+
+        stage('Rollback') {
+            // Ne s'execute que si le deploiement a commence ET que quelque chose a echoue
+            when { expression { env.DEPLOY_STARTED == 'true' && currentBuild.currentResult == 'FAILURE' } }
+            steps {
+                script {
+                    if (!env.PREVIOUS_VERSION) {
+                        env.ROLLBACK_RESULT = 'IMPOSSIBLE : aucune version precedente (premier deploiement)'
+                        echo env.ROLLBACK_RESULT
+                    } else {
+                        echo "ROLLBACK : retour a la version ${env.PREVIOUS_VERSION}"
+                        catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {
+                            env.ROLLBACK_RESULT = 'FAILED'
+                            composeUp(env.PREVIOUS_VERSION, 'mysql')
+                            smoke(env.PREVIOUS_VERSION, 'artifacts\\smoke-rollback.txt')
+                            env.ROLLBACK_RESULT = "PASSED : version ${env.PREVIOUS_VERSION} restauree"
+                        }
+                    }
+                }
+            }
+        }
+
+        stage('Seed demo data') {
+            when { expression { params.SEED_DEMO_DATA && currentBuild.currentResult == 'SUCCESS' } }
+            steps {
+                script {
+                    // Le script de l'equipe ne fait rien si la base contient deja des comptes
+                    withProdEnv(params.RELEASE_VERSION, 'mysql') {
+                        dockerBat('docker compose -p %COMPOSE_PROJECT% -f deploy/docker-compose.prod.yml exec -T backend npm run seed')
+                    }
+                }
+            }
+        }
+
+        stage('Archive Artifacts') {
+            steps {
+                script {
+                    def running = (env.SMOKE_RESULT == 'PASSED') ? params.RELEASE_VERSION : (env.PREVIOUS_VERSION ?: params.RELEASE_VERSION)
+                    withProdEnv(running, 'mysql') {
+                        dockerBat('''
+                            docker compose -p %COMPOSE_PROJECT% -f deploy/docker-compose.prod.yml ps > artifacts\\prod-containers.txt 2>&1
+                            docker compose -p %COMPOSE_PROJECT% -f deploy/docker-compose.prod.yml logs --no-color --tail 200 > artifacts\\prod-containers.log 2>&1
+                            exit /b 0
+                        ''')
+                    }
+                    def now = powershell(returnStdout: true, script: "Get-Date -Format 'yyyy-MM-dd HH:mm:ss'").trim()
+                    writeFile file: 'artifacts/deploy-report.txt', text: """Pipeline 4 - Deploy
+Build              : #${env.BUILD_NUMBER}
+Date               : ${now}
+Version demandee   : ${params.RELEASE_VERSION}
+Version precedente : ${env.PREVIOUS_VERSION ?: 'aucune'}
+Images             : ${env.NEED_BUILD == 'true' ? 'reconstruites depuis le tag v' + params.RELEASE_VERSION : 'reutilisees (pipeline 3)'}
+Simulation d'echec : ${params.SIMULATE_FAILURE}
+Deploiement        : ${env.DEPLOY_RESULT}
+Smoke test         : ${env.SMOKE_RESULT}
+Rollback           : ${env.ROLLBACK_RESULT}
+En ligne           : http://localhost:${env.PROD_PORT} (version ${running})
+RESULTAT           : ${env.SMOKE_RESULT == 'PASSED' ? 'PASSED' : 'FAILED'}
+"""
+                    archiveArtifacts artifacts: 'artifacts/**', fingerprint: true
+                }
+            }
+        }
+    }
+
+    post {
+        failure {
+            // Si un stage a echoue avant l'archivage, on garde quand meme les logs
+            archiveArtifacts artifacts: 'artifacts/**', allowEmptyArchive: true
+            echo "PIPELINE RESULT: FAILED - rollback : ${env.ROLLBACK_RESULT}"
+        }
+        success {
+            echo "PIPELINE RESULT: PASSED - version ${params.RELEASE_VERSION} en production sur http://localhost:${env.PROD_PORT}"
+        }
+        cleanup {
+            // ATTENTION : on n'arrete PAS les conteneurs, c'est la production.
+            // On supprime seulement le code temporaire et les images orphelines (<none>).
+            echo 'Cleanup : code temporaire et images orphelines (la production reste en ligne)'
+            dir('release-src') { deleteDir() }
+            bat '''
+                set "PATH=%DOCKER_PATH%;%PATH%"
+                docker image prune -f
+            '''
+        }
+    }
+}
