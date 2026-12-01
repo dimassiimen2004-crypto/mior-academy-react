@@ -121,3 +121,4 @@ les anciens mots de passe stockés en clair sont acceptés une fois puis hachés
 - [x] Phase 6 — attestations PDF + QR code + vérification, messagerie, alertes d'absence, suivi des présences (admin)
 ## CI : Build et Smoke sur Pull Request via Jenkins
 Pipeline PR : Checkout, Setup, Build, Run, Smoke Test, Archive
+test
