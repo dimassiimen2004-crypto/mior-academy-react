@@ -23,9 +23,9 @@ pipeline {
     environment {
         DOCKER_PATH = 'C:\\Program Files\\Docker\\Docker\\resources\\bin'
         COMPOSE_PROJECT = 'mior-release'
-        // Ports différents du pipeline 2 (et de Jenkins qui utilise 8081)
+        // Ports libres sur la machine Jenkins (8081 = Jenkins, 8082 = autre projet Docker)
         BACKEND_PORT = '3002'
-                FRONTEND_PORT = '8090'
+        FRONTEND_PORT = '8090'
     }
 
     stages {
@@ -142,6 +142,33 @@ pipeline {
                         if ($failed -eq 0) { $log += "RESULT: PASSED" } else { $log += "RESULT: FAILED" }
                         $log | Tee-Object -FilePath "artifacts\\smoke-test-result.txt"
                         exit $failed
+                    '''
+                }
+            }
+        }
+
+        stage('Push (Docker Hub)') {
+            // On ne publie que si tous les tests sont passés
+            when { expression { currentBuild.currentResult == 'SUCCESS' } }
+            steps {
+                withCredentials([usernamePassword(credentialsId: 'dockerhub-creds',
+                                                  usernameVariable: 'DH_USER',
+                                                  passwordVariable: 'DH_PASS')]) {
+                    bat '''
+                        set "PATH=%DOCKER_PATH%;%PATH%"
+                        echo %DH_PASS%| docker login -u %DH_USER% --password-stdin
+                        if errorlevel 1 exit /b 1
+                        docker tag mior-backend:%VERSION% %DH_USER%/mior-backend:%VERSION%
+                        docker tag mior-backend:%VERSION% %DH_USER%/mior-backend:latest
+                        docker tag mior-frontend:%VERSION% %DH_USER%/mior-frontend:%VERSION%
+                        docker tag mior-frontend:%VERSION% %DH_USER%/mior-frontend:latest
+                        docker push %DH_USER%/mior-backend:%VERSION%
+                        if errorlevel 1 exit /b 1
+                        docker push %DH_USER%/mior-backend:latest
+                        docker push %DH_USER%/mior-frontend:%VERSION%
+                        if errorlevel 1 exit /b 1
+                        docker push %DH_USER%/mior-frontend:latest
+                        docker logout
                     '''
                 }
             }
