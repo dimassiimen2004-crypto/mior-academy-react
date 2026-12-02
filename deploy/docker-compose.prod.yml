@@ -1,0 +1,70 @@
+# =====================================================================
+#  Environnement de PRODUCTION de M.I.O.R Academy (pipeline 4 - Deploy)
+#  Lance par Jenkinsfile.deploy avec : docker compose -p mior-prod ...
+#
+#  Differences avec docker-compose.yml (utilise par les pipelines de test) :
+#   - aucune construction : on utilise les images versionnees deja construites
+#     (mior-backend:<version>, mior-frontend:<version>)
+#   - la base garde ses donnees entre deux deploiements (volume nomme)
+#   - seul le frontend est publie sur l'hote ; la base et l'API restent
+#     dans le reseau Docker interne (l'API est joignable via le proxy Nginx)
+#   - aucun secret ecrit ici : ils viennent des Credentials Jenkins
+# =====================================================================
+
+services:
+  mysql:
+    # Image MySQL avec schema.sql integre (database/Dockerfile de l'equipe).
+    # Le schema n'est execute qu'au tout premier demarrage, quand le volume est vide.
+    build: ../database
+    image: mior-prod-db:latest
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?MYSQL_ROOT_PASSWORD manquant (credential Jenkins)}
+      MYSQL_DATABASE: mior_academy
+    volumes:
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p\"$${MYSQL_ROOT_PASSWORD}\" --silent"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    networks:
+      - mior-prod-network
+
+  backend:
+    image: mior-backend:${VERSION:?VERSION manquante}
+    restart: unless-stopped
+    environment:
+      PORT: 3000
+      APP_VERSION: ${VERSION}
+      # DB_HOST vaut "mysql" ; le pipeline peut le fausser pour simuler une release cassee
+      DB_HOST: ${DB_HOST:-mysql}
+      DB_PORT: 3306
+      DB_USER: root
+      DB_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      DB_NAME: mior_academy
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET manquant (credential Jenkins)}
+      JWT_EXPIRES_IN: 8h
+      CLIENT_URL: http://localhost:${PROD_PORT:-8095}
+    depends_on:
+      mysql:
+        condition: service_healthy
+    networks:
+      - mior-prod-network
+
+  frontend:
+    image: mior-frontend:${VERSION}
+    restart: unless-stopped
+    ports:
+      - "${PROD_PORT:-8095}:80"
+    depends_on:
+      - backend
+    networks:
+      - mior-prod-network
+
+networks:
+  mior-prod-network:
+    driver: bridge
+
+volumes:
+  mysql_data:
