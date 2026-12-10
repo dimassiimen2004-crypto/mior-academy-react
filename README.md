@@ -122,3 +122,4 @@ les anciens mots de passe stockés en clair sont acceptés une fois puis hachés
 ## CI : Build et Smoke sur Pull Request via Jenkins
 Pipeline PR : Checkout, Setup, Build, Run, Smoke Test, Archive
 test
+demo
