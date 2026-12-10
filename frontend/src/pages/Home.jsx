@@ -26,7 +26,7 @@ export default function Home() {
   return (
     <>
       <header className="hero">
-        <div className="hero-badge"><span className="dot" /> Sessions ouvertes — Promotion {new Date().getFullYear()}</div>
+        <div className="hero-badge"><span className="dot" /> ★ Sessions ouvertes — Promotion {new Date().getFullYear()} ★</div>
         <h1>
           Formez-vous. <em>Avancez.</em>
           <br />
@@ -36,6 +36,7 @@ export default function Home() {
           Rejoignez M.I.O.R Academy, un centre de formation à taille humaine où l’on apprend en faisant.
           Informatique, marketing digital, langues et design — des parcours certifiants pensés pour le marché du travail.
         </p>
+        <p>Pipline CI/CD actif : mise a jour automatique testee</p>
         <div className="hero-buttons">
           {user ? (
             <Link to="/espace" className="btn btn-gold">Accéder à mon espace</Link>
