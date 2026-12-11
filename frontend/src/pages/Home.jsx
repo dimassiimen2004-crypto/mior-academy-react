@@ -37,6 +37,7 @@ export default function Home() {
           Informatique, marketing digital, langues et design — des parcours certifiants pensés pour le marché du travail.
         </p>
         <p>Pipline CI/CD actif : mise a jour automatique testee</p>
+                <p>Pipline CI/CD actif : sarra ons test</p>
         <div className="hero-buttons">
           {user ? (
             <Link to="/espace" className="btn btn-gold">Accéder à mon espace</Link>
